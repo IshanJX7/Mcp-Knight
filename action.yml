@@ -1,0 +1,41 @@
+name: 'Mcp-Knight Security Scan'
+description: 'Deterministic static supply-chain security audit for MCP server configs, markdown instruction files, editor tasks, and GitHub Actions.'
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  target:
+    description: 'Directory or file to scan'
+    required: false
+    default: '.'
+  fail-on:
+    description: 'Minimum severity to fail the workflow (low | medium | high | critical | none)'
+    required: false
+    default: 'high'
+  format:
+    description: 'Output format (terminal | json | sarif)'
+    required: false
+    default: 'terminal'
+  sarif-file:
+    description: 'Optional file path to write SARIF output'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      with:
+        node-version: '22'
+
+    - name: Build and Run Mcp-Knight
+      shell: bash
+      run: |
+        npm --prefix "${{ github.action_path }}" ci --ignore-scripts
+        npm --prefix "${{ github.action_path }}" run build
+        if [ -n "${{ inputs.sarif-file }}" ]; then
+          node "${{ github.action_path }}/dist/cli.js" "${{ inputs.target }}" --format sarif --out "${{ inputs.sarif-file }}" --fail-on none
+        fi
+        node "${{ github.action_path }}/dist/cli.js" "${{ inputs.target }}" --format "${{ inputs.format }}" --fail-on "${{ inputs.fail-on }}"
