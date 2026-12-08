@@ -33,6 +33,9 @@ export type FileKind =
   | 'instruction'
   | 'package-json'
   | 'vscode-tasks'
+  | 'devcontainer'
+  | 'makefile'
+  | 'git-hook'
   | 'github-workflow'
   | 'generic-text';
 
@@ -48,6 +51,8 @@ export interface ScanOptions {
   ignorePatterns?: string[];
   minSeverity?: Severity;
   maxFileSizeBytes?: number;
+  onlyFiles?: Set<string>;
+  configPath?: string;
 }
 
 export interface ScanResult {

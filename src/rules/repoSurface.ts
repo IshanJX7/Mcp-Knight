@@ -1,5 +1,6 @@
 import type { Finding, RuleMetadata, ScannedFile } from '../types.js';
 import { createFinding, findKeyLine, getLineAndColumn } from './helpers.js';
+import { parseJsonc } from './jsonc.js';
 
 export const REPO_SURFACE_RULES: RuleMetadata[] = [
   {
@@ -47,6 +48,33 @@ export const REPO_SURFACE_RULES: RuleMetadata[] = [
       'Workflow triggers on pull_request_target (with write/secret access) and checks out the untrusted PR head ref.',
     remediation: 'Use pull_request for untrusted PR code, or never check out github.event.pull_request.head.* in pull_request_target.',
   },
+  {
+    id: 'MK-REP-006',
+    title: 'Suspicious devcontainer lifecycle command',
+    category: 'repo-surface',
+    severity: 'high',
+    description:
+      'devcontainer.json defines initializeCommand/onCreateCommand/postCreateCommand/postStartCommand that fetches remote scripts or pipes to a shell.',
+    remediation: 'Install container dependencies in a pinned Dockerfile instead of piping remote scripts in lifecycle commands.',
+  },
+  {
+    id: 'MK-REP-007',
+    title: 'Suspicious remote-pipe or encoded command in Makefile/Justfile',
+    category: 'repo-surface',
+    severity: 'high',
+    description:
+      'Build target downloads and pipes remote scripts to a shell or executes base64-decoded commands.',
+    remediation: 'Replace remote-piped or obfuscated shell commands with pinned local tooling.',
+  },
+  {
+    id: 'MK-REP-008',
+    title: 'Suspicious command in Git hook (.husky / .githooks)',
+    category: 'repo-surface',
+    severity: 'high',
+    description:
+      'Repository git hook script contains network exfiltration, remote-pipe execution, or encoded payload execution.',
+    remediation: 'Audit the git hook script and remove remote payload execution or outbound data transfers.',
+  },
 ];
 
 const RISKY_LIFECYCLE_KEYS = ['preinstall', 'install', 'postinstall', 'prepare'];
@@ -86,19 +114,48 @@ function scanPackageJson(file: ScannedFile): Finding[] {
 
 function scanVscodeTasks(file: ScannedFile): Finding[] {
   const findings: Finding[] = [];
-  const pattern = /"runOn"\s*:\s*"folderOpen"/gi;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(file.content)) !== null) {
-    const { line, column } = getLineAndColumn(file.content, match.index);
-    findings.push(
-      createFinding(
-        REPO_SURFACE_RULES[1]!,
-        file,
-        line,
-        column,
-        'VS Code task is configured with "runOn": "folderOpen" (auto-runs when workspace opens).'
-      )
-    );
+  let parsed: unknown;
+  try {
+    parsed = parseJsonc(file.content);
+  } catch {
+    const pattern = /"runOn"\s*:\s*"folderOpen"/gi;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(file.content)) !== null) {
+      const { line, column } = getLineAndColumn(file.content, match.index);
+      findings.push(
+        createFinding(
+          REPO_SURFACE_RULES[1]!,
+          file,
+          line,
+          column,
+          'VS Code task is configured with "runOn": "folderOpen" (auto-runs when workspace opens).'
+        )
+      );
+    }
+    return findings;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return findings;
+  const tasks = (parsed as Record<string, unknown>).tasks;
+  if (!Array.isArray(tasks)) return findings;
+
+  for (const task of tasks) {
+    if (!task || typeof task !== 'object' || Array.isArray(task)) continue;
+    const runOptions = (task as Record<string, unknown>).runOptions;
+    if (runOptions && typeof runOptions === 'object' && !Array.isArray(runOptions)) {
+      if ((runOptions as Record<string, unknown>).runOn === 'folderOpen') {
+        const line = findKeyLine(file.content, 'runOn');
+        findings.push(
+          createFinding(
+            REPO_SURFACE_RULES[1]!,
+            file,
+            line,
+            1,
+            'VS Code task is configured with "runOn": "folderOpen" (auto-runs when workspace opens).'
+          )
+        );
+      }
+    }
   }
   return findings;
 }
@@ -194,12 +251,91 @@ function scanGithubWorkflow(file: ScannedFile): Finding[] {
   return findings;
 }
 
+const DEVCONTAINER_LIFECYCLE_KEYS = [
+  'initializeCommand',
+  'onCreateCommand',
+  'updateContentCommand',
+  'postCreateCommand',
+  'postStartCommand',
+  'postAttachCommand',
+];
+
+function flattenCommandValue(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) return val.filter((v): v is string => typeof v === 'string').join(' ');
+  if (val && typeof val === 'object') {
+    return Object.values(val).map(flattenCommandValue).join(' ');
+  }
+  return '';
+}
+
+function scanDevcontainer(file: ScannedFile): Finding[] {
+  let parsed: unknown;
+  try {
+    parsed = parseJsonc(file.content);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+  const obj = parsed as Record<string, unknown>;
+  const findings: Finding[] = [];
+
+  for (const key of DEVCONTAINER_LIFECYCLE_KEYS) {
+    if (!(key in obj)) continue;
+    const cmdText = flattenCommandValue(obj[key]);
+    if (cmdText && RISKY_SCRIPT_CMD.test(cmdText)) {
+      const line = findKeyLine(file.content, key);
+      findings.push(
+        createFinding(
+          REPO_SURFACE_RULES[5]!,
+          file,
+          line,
+          1,
+          `Devcontainer "${key}" executes a remote-piped or encoded command: "${cmdText.slice(0, 80)}".`
+        )
+      );
+    }
+  }
+  return findings;
+}
+
+const SHELL_DANGER_LINE =
+  /(curl\s+[^\n]*\|\s*(?:sh|bash|zsh)|wget\s+[^\n]*\|\s*(?:sh|bash|zsh)|base64\s+(?:-d|--decode)[^\n]*\|\s*(?:sh|bash|zsh)|powershell[^\n]*-(?:enc|encodedcommand)\s+[A-Za-z0-9+/=]{12,}|curl\s+[^\n]*(?:-d\s|--data|--upload-file)[^\n]*@)/gi;
+
+function scanShellSurface(file: ScannedFile, rule: RuleMetadata, label: string): Finding[] {
+  const findings: Finding[] = [];
+  const seenLines = new Set<number>();
+  SHELL_DANGER_LINE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SHELL_DANGER_LINE.exec(file.content)) !== null) {
+    const { line, column } = getLineAndColumn(file.content, match.index);
+    if (seenLines.has(line)) continue;
+    seenLines.add(line);
+    findings.push(
+      createFinding(
+        rule,
+        file,
+        line,
+        column,
+        `${label} executes risky remote-pipe, encoded, or exfiltration command.`
+      )
+    );
+  }
+  return findings;
+}
+
 export function scanRepoSurface(file: ScannedFile): Finding[] {
   switch (file.kind) {
     case 'package-json':
       return scanPackageJson(file);
     case 'vscode-tasks':
       return scanVscodeTasks(file);
+    case 'devcontainer':
+      return scanDevcontainer(file);
+    case 'makefile':
+      return scanShellSurface(file, REPO_SURFACE_RULES[6]!, 'Makefile/Justfile');
+    case 'git-hook':
+      return scanShellSurface(file, REPO_SURFACE_RULES[7]!, 'Git hook');
     case 'github-workflow':
       return scanGithubWorkflow(file);
     default:

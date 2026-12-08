@@ -1,6 +1,6 @@
 {
   "name": "mcp-knight",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Deterministic static supply-chain security scanner for MCP server configs, markdown instruction files, editor tasks, and GitHub Actions.",
   "type": "module",
   "bin": {

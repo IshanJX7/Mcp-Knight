@@ -5,13 +5,14 @@ import { scanRepository } from './engine.js';
 import { formatJson } from './formatters/json.js';
 import { formatSarif } from './formatters/sarif.js';
 import { formatTerminal } from './formatters/terminal.js';
+import { getGitChangedFiles } from './git.js';
 import { ALL_RULES } from './rules/registry.js';
 import { SEVERITY_ORDER, type Severity } from './types.js';
 
 type OutputFormat = 'terminal' | 'json' | 'sarif';
 type FailThreshold = Severity | 'none';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 
 function printHelp(): void {
   const help = `
@@ -26,6 +27,9 @@ Arguments:
 Options:
   -f, --format <type>     Output format: terminal | json | sarif (default: "terminal")
   -o, --out <file>        Write output to a file instead of stdout
+  -c, --config <file>     Path to .mcpknight.json config file
+  --staged                Scan only git-staged files (for pre-commit hooks)
+  --diff <ref>            Scan only files changed since <ref> (e.g. origin/main)
   --fail-on <severity>    Exit 1 if findings >= severity: low | medium | high | critical | none (default: "high")
   --min-severity <sev>    Only report findings >= severity: low | medium | high | critical (default: "low")
   --ignore <pattern>      Ignore directory or file pattern (can be repeated)
@@ -52,6 +56,9 @@ function parseArgs(argv: string[]): {
   target: string;
   format: OutputFormat;
   outFile?: string;
+  configPath?: string;
+  staged: boolean;
+  diffBase?: string;
   failOn: FailThreshold;
   minSeverity: Severity;
   ignorePatterns: string[];
@@ -63,6 +70,9 @@ function parseArgs(argv: string[]): {
   let targetSet = false;
   let format: OutputFormat = 'terminal';
   let outFile: string | undefined;
+  let configPath: string | undefined;
+  let staged = false;
+  let diffBase: string | undefined;
   let failOn: FailThreshold = 'high';
   let minSeverity: Severity = 'low';
   const ignorePatterns: string[] = [];
@@ -92,6 +102,20 @@ function parseArgs(argv: string[]): {
         throw new Error('Missing file path after --out.');
       }
       outFile = val;
+    } else if (arg === '-c' || arg === '--config') {
+      const val = argv[++i];
+      if (!val) {
+        throw new Error('Missing file path after --config.');
+      }
+      configPath = val;
+    } else if (arg === '--staged') {
+      staged = true;
+    } else if (arg === '--diff') {
+      const val = argv[++i];
+      if (!val) {
+        throw new Error('Missing git ref after --diff.');
+      }
+      diffBase = val;
     } else if (arg === '--fail-on') {
       const val = argv[++i];
       if (!val || !isFailThreshold(val)) {
@@ -124,6 +148,9 @@ function parseArgs(argv: string[]): {
     target,
     format,
     outFile,
+    configPath,
+    staged,
+    diffBase,
     failOn,
     minSeverity,
     ignorePatterns,
@@ -162,10 +189,18 @@ function main(): void {
 
   let result;
   try {
+    const resolvedTarget = path.resolve(opts.target);
+    const onlyFiles =
+      opts.staged || opts.diffBase
+        ? getGitChangedFiles(resolvedTarget, { staged: opts.staged, diffBase: opts.diffBase })
+        : undefined;
+
     result = scanRepository({
-      targetDir: path.resolve(opts.target),
+      targetDir: resolvedTarget,
       ignorePatterns: opts.ignorePatterns,
       minSeverity: opts.minSeverity,
+      onlyFiles,
+      configPath: opts.configPath,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

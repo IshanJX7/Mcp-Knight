@@ -1,5 +1,6 @@
 import type { Finding, RuleMetadata, ScannedFile } from '../types.js';
 import { createFinding, findKeyLine } from './helpers.js';
+import { parseJsonc } from './jsonc.js';
 
 export const MCP_CONFIG_RULES: RuleMetadata[] = [
   {
@@ -175,7 +176,7 @@ export function scanMcpConfig(file: ScannedFile): Finding[] {
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(file.content);
+    parsed = parseJsonc(file.content);
   } catch {
     return [
       createFinding(

@@ -81,6 +81,25 @@ function classifyFile(relativePath: string): FileKind | null {
     return 'vscode-tasks';
   }
   if (
+    base === 'devcontainer.json' ||
+    lower === '.devcontainer/devcontainer.json' ||
+    lower.endsWith('/.devcontainer/devcontainer.json')
+  ) {
+    return 'devcontainer';
+  }
+  if (base === 'makefile' || base === 'justfile') {
+    return 'makefile';
+  }
+  if (
+    (lower.startsWith('.husky/') ||
+      lower.includes('/.husky/') ||
+      lower.startsWith('.githooks/') ||
+      lower.includes('/.githooks/')) &&
+    !base.startsWith('.')
+  ) {
+    return 'git-hook';
+  }
+  if (
     (lower.startsWith('.github/workflows/') || lower.includes('/.github/workflows/')) &&
     (lower.endsWith('.yml') || lower.endsWith('.yaml'))
   ) {
@@ -128,7 +147,8 @@ export interface DiscoveryResult {
 export function discoverFiles(
   targetDir: string,
   ignorePatterns: string[] = [],
-  maxFileSizeBytes = 1024 * 1024
+  maxFileSizeBytes = 1024 * 1024,
+  onlyFiles?: Set<string>
 ): DiscoveryResult {
   const resolvedRoot = path.resolve(targetDir);
   const files: ScannedFile[] = [];
@@ -188,6 +208,10 @@ export function discoverFiles(
       }
 
       if (!entry.isFile()) {
+        continue;
+      }
+
+      if (onlyFiles && !onlyFiles.has(relPath)) {
         continue;
       }
 

@@ -1,3 +1,4 @@
+import { isLineSuppressed, loadConfig } from './config.js';
 import { discoverFiles } from './discovery.js';
 import { scanInstructions } from './rules/instructions.js';
 import { scanMcpConfig } from './rules/mcpConfig.js';
@@ -14,22 +15,38 @@ import {
 export function scanRepository(options: ScanOptions): ScanResult {
   const start = Date.now();
   const minWeight = options.minSeverity ? SEVERITY_ORDER[options.minSeverity] : 1;
+  const config = loadConfig(options.targetDir, options.configPath);
+  const mergedIgnore = [...config.ignore, ...(options.ignorePatterns ?? [])];
 
   const { files, skippedFiles } = discoverFiles(
     options.targetDir,
-    options.ignorePatterns ?? [],
-    options.maxFileSizeBytes
+    mergedIgnore,
+    options.maxFileSizeBytes,
+    options.onlyFiles
   );
 
   const allFindings: Finding[] = [];
 
   for (const file of files) {
-    allFindings.push(
+    const fileFindings = [
       ...scanUnicode(file),
       ...scanMcpConfig(file),
       ...scanInstructions(file),
-      ...scanRepoSurface(file)
-    );
+      ...scanRepoSurface(file),
+    ];
+
+    for (const finding of fileFindings) {
+      const ruleKey = finding.ruleId.toUpperCase();
+      if (config.disabledRules.has(ruleKey)) continue;
+      if (isLineSuppressed(file.content, finding.line, ruleKey)) continue;
+
+      const overrideSeverity = config.severityOverrides[ruleKey];
+      if (overrideSeverity) {
+        allFindings.push({ ...finding, severity: overrideSeverity });
+      } else {
+        allFindings.push(finding);
+      }
+    }
   }
 
   const filtered = allFindings.filter((f) => SEVERITY_ORDER[f.severity] >= minWeight);
