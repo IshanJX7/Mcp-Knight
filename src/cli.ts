@@ -7,12 +7,10 @@ import { formatSarif } from './formatters/sarif.js';
 import { formatTerminal } from './formatters/terminal.js';
 import { getGitChangedFiles } from './git.js';
 import { ALL_RULES } from './rules/registry.js';
-import { SEVERITY_ORDER, type Severity } from './types.js';
+import { SEVERITY_ORDER, VERSION, type Severity } from './types.js';
 
 type OutputFormat = 'terminal' | 'json' | 'sarif';
 type FailThreshold = Severity | 'none';
-
-const VERSION = '0.2.0';
 
 function printHelp(): void {
   const help = `
@@ -32,8 +30,9 @@ Options:
   --diff <ref>            Scan only files changed since <ref> (e.g. origin/main)
   --fail-on <severity>    Exit 1 if findings >= severity: low | medium | high | critical | none (default: "high")
   --min-severity <sev>    Only report findings >= severity: low | medium | high | critical (default: "low")
-  --ignore <pattern>      Ignore directory or file pattern (can be repeated)
+  --ignore <pattern>      Ignore directory, file, or glob pattern (can be repeated)
   --list-rules            Print all built-in deterministic rules and exit
+  --explain <rule-id>     Print full description and remediation for a rule
   -v, --version           Print version and exit
   -h, --help              Show this help message
 `.trim();
@@ -63,6 +62,7 @@ function parseArgs(argv: string[]): {
   minSeverity: Severity;
   ignorePatterns: string[];
   listRules: boolean;
+  explainRule?: string;
   showHelp: boolean;
   showVersion: boolean;
 } {
@@ -77,6 +77,7 @@ function parseArgs(argv: string[]): {
   let minSeverity: Severity = 'low';
   const ignorePatterns: string[] = [];
   let listRules = false;
+  let explainRule: string | undefined;
   let showHelp = false;
   let showVersion = false;
 
@@ -90,6 +91,12 @@ function parseArgs(argv: string[]): {
       showVersion = true;
     } else if (arg === '--list-rules') {
       listRules = true;
+    } else if (arg === '--explain') {
+      const val = argv[++i];
+      if (!val) {
+        throw new Error('Missing rule ID after --explain.');
+      }
+      explainRule = val;
     } else if (arg === '-f' || arg === '--format') {
       const val = argv[++i];
       if (!val || !isOutputFormat(val)) {
@@ -155,6 +162,7 @@ function parseArgs(argv: string[]): {
     minSeverity,
     ignorePatterns,
     listRules,
+    explainRule,
     showHelp,
     showVersion,
   };
@@ -184,6 +192,20 @@ function main(): void {
     for (const rule of ALL_RULES) {
       console.log(`${rule.id} [${rule.severity.toUpperCase()}] (${rule.category}) - ${rule.title}`);
     }
+    process.exit(0);
+  }
+
+  if (opts.explainRule) {
+    const targetId = opts.explainRule.trim().toUpperCase();
+    const rule = ALL_RULES.find((r) => r.id.toUpperCase() === targetId);
+    if (!rule) {
+      console.error(`Error: Unknown rule ID "${opts.explainRule}". Run "mcp-knight --list-rules" to see valid IDs.`);
+      process.exit(2);
+    }
+    console.log(`${rule.id} [${rule.severity.toUpperCase()}] (${rule.category})`);
+    console.log(`Title:       ${rule.title}`);
+    console.log(`Description: ${rule.description}`);
+    console.log(`Remediation: ${rule.remediation}`);
     process.exit(0);
   }
 

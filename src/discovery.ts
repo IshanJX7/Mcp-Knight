@@ -15,6 +15,7 @@ const DEFAULT_IGNORED_DIRS = new Set([
   '__pycache__',
   'target',
   '.apex',
+  '.code-checks',
   'coverage',
 ]);
 
@@ -23,14 +24,22 @@ const MCP_CONFIG_NAMES = new Set([
   '.mcp.json',
   'mcp.json',
   'claude_desktop_config.json',
+  'cline_mcp_settings.json',
+  'roo_mcp_settings.json',
+  'opencode.json',
 ]);
 
 const INSTRUCTION_NAMES = new Set([
   'skill.md',
   'agents.md',
   'claude.md',
+  'gemini.md',
+  'codex.md',
   '.cursorrules',
   '.windsurfrules',
+  '.clinerules',
+  '.roorules',
+  '.goosehints',
   'copilot-instructions.md',
 ]);
 
@@ -53,6 +62,10 @@ const TEXT_EXTENSIONS = new Set([
   '.toml',
   '.cursorrules',
   '.windsurfrules',
+  '.clinerules',
+  '.roorules',
+  '.goosehints',
+  '.mdc',
 ]);
 
 function toPosixPath(p: string): string {
@@ -70,7 +83,18 @@ function classifyFile(relativePath: string): FileKind | null {
   if (
     INSTRUCTION_NAMES.has(base) ||
     lower.endsWith('.mdc') ||
-    lower.includes('/skills/') && base.endsWith('.md')
+    lower.endsWith('.instructions.md') ||
+    ((lower.includes('/skills/') ||
+      lower.startsWith('skills/') ||
+      lower.includes('/.claude/commands/') ||
+      lower.startsWith('.claude/commands/') ||
+      lower.includes('/.claude/agents/') ||
+      lower.startsWith('.claude/agents/') ||
+      lower.includes('/.cursor/rules/') ||
+      lower.startsWith('.cursor/rules/') ||
+      lower.includes('/.windsurf/rules/') ||
+      lower.startsWith('.windsurf/rules/')) &&
+      base.endsWith('.md'))
   ) {
     return 'instruction';
   }
@@ -114,15 +138,90 @@ function classifyFile(relativePath: string): FileKind | null {
   return null;
 }
 
+function matchSegment(pattern: string, text: string): boolean {
+  let p = 0;
+  let t = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (t < text.length) {
+    if (p < pattern.length && pattern[p] === text[t]) {
+      p++;
+      t++;
+    } else if (p < pattern.length && pattern[p] === '*') {
+      starIdx = p;
+      matchIdx = t;
+      p++;
+    } else if (starIdx !== -1) {
+      p = starIdx + 1;
+      matchIdx++;
+      t = matchIdx;
+    } else {
+      return false;
+    }
+  }
+
+  while (p < pattern.length && pattern[p] === '*') {
+    p++;
+  }
+  return p === pattern.length;
+}
+
+function matchGlob(pattern: string, target: string): boolean {
+  const rawPatSegs = pattern.split('/');
+  const patSegs: string[] = [];
+  for (const seg of rawPatSegs) {
+    const normalized = seg.includes('**') ? '**' : seg;
+    if (normalized === '**' && patSegs[patSegs.length - 1] === '**') {
+      continue;
+    }
+    patSegs.push(normalized);
+  }
+  const tgtSegs = target.split('/');
+
+  let p = 0;
+  let t = 0;
+  let starPat = -1;
+  let starTgt = 0;
+
+  while (t < tgtSegs.length) {
+    if (p < patSegs.length && patSegs[p] === '**') {
+      starPat = p;
+      starTgt = t;
+      p++;
+    } else if (p < patSegs.length && matchSegment(patSegs[p]!, tgtSegs[t]!)) {
+      p++;
+      t++;
+    } else if (starPat !== -1) {
+      p = starPat + 1;
+      starTgt++;
+      t = starTgt;
+    } else {
+      return false;
+    }
+  }
+
+  while (p < patSegs.length && patSegs[p] === '**') {
+    p++;
+  }
+  return p === patSegs.length;
+}
+
 function matchesIgnorePattern(relativePath: string, patterns: string[]): boolean {
   const posix = toPosixPath(relativePath).toLowerCase();
+  const base = path.posix.basename(posix);
   for (const raw of patterns) {
-    const pattern = raw.trim().toLowerCase();
+    const pattern = toPosixPath(raw.trim()).replace(/^\.\//, '').replace(/\/+$/, '').toLowerCase();
     if (!pattern) continue;
-    if (posix === pattern || posix.startsWith(`${pattern}/`) || posix.includes(`/${pattern}/`)) {
-      return true;
+    if (!pattern.includes('*')) {
+      if (posix === pattern || posix.startsWith(`${pattern}/`) || posix.includes(`/${pattern}/`)) {
+        return true;
+      }
+      continue;
     }
-    if (pattern.startsWith('*') && posix.endsWith(pattern.slice(1))) {
+    if (pattern.includes('/')) {
+      if (matchGlob(pattern, posix)) return true;
+    } else if (matchSegment(pattern, base) || matchGlob(pattern, posix)) {
       return true;
     }
   }

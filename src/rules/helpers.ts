@@ -23,22 +23,27 @@ function extractLineSnippet(content: string, lineNumber: number, maxLength = 140
   return `${trimmed.slice(0, maxLength - 3)}...`;
 }
 
-export function findKeyLine(content: string, key: string, fromIndex = 0): number {
+export function findKeyIndex(content: string, key: string, fromIndex = 0): number {
   const needle = `"${key}"`;
-  let searchFrom = fromIndex;
+  let searchFrom = Math.max(0, fromIndex);
   while (searchFrom < content.length) {
     const idx = content.indexOf(needle, searchFrom);
-    if (idx === -1) return 1;
+    if (idx === -1) return -1;
     let cursor = idx + needle.length;
     while (cursor < content.length && /\s/.test(content[cursor] ?? '')) {
       cursor++;
     }
     if (content[cursor] === ':') {
-      return getLineAndColumn(content, idx).line;
+      return idx;
     }
     searchFrom = idx + needle.length;
   }
-  return 1;
+  return -1;
+}
+
+export function findKeyLine(content: string, key: string, fromIndex = 0): number {
+  const idx = findKeyIndex(content, key, fromIndex);
+  return idx === -1 ? 1 : getLineAndColumn(content, idx).line;
 }
 
 export function createFinding(

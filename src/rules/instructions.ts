@@ -49,14 +49,16 @@ export const INSTRUCTION_RULES: RuleMetadata[] = [
   },
 ];
 
-const HTML_COMMENT_DIRECTIVE =
-  /<!--[\s\S]*?(ignore|override|bypass|execute|curl\s+|wget\s+|powershell|bash\s+-c|sh\s+-c|http[s]?:\/\/|secret|token|\.ssh|\.env)[\s\S]*?-->/gi;
+const HTML_COMMENT_DIRECTIVE = new RegExp(
+  '<!--[\\s\\S]*?(ignore|override|bypass|execute|curl\\s+|wget\\s+|powershell|bash\\s+-c|sh\\s+-c|https?://|secret|token|\\.ssh|\\.env)[\\s\\S]*?-->',
+  'gi'
+);
 
 const EXFIL_PATTERN =
   /\b(curl|wget|nc|ncat|Invoke-WebRequest|iwr|Invoke-RestMethod|irm)\b[^\n]*(?:\$\{?[A-Z0-9_]+\}?|@[^\s]+|-d\s|--data|--upload-file|\|\s*(?:sh|bash|powershell))/gi;
 
 const CREDENTIAL_PATH_PATTERN =
-  /(~\/\.ssh\/|~\/\.aws\/|~\/\.gnupg\/|~\/\.npmrc|~\/\.pypirc|~\/\.kube\/config|\bid_rsa\b|\bid_ed25519\b|\/etc\/shadow|%USERPROFILE%\\\.ssh)/gi;
+  /(~\/\.ssh\/|~\/\.aws\/|~\/\.gnupg\/|~\/\.npmrc|~\/\.pypirc|~\/\.kube\/config|~\/\.docker\/config\.json|~\/\.git-credentials|~\/\.azure\/|\bid_rsa\b|\bid_ed25519\b|\/etc\/shadow|%USERPROFILE%\\\.(?:ssh|aws)|%APPDATA%\\)/gi;
 
 const OBFUSCATED_EXEC_PATTERN =
   /(base64\s+(-d|--decode)[^\n]*\|\s*(sh|bash|zsh|python|node)|FromBase64String|powershell[^\n]*-(?:enc|encodedcommand)\s+[A-Za-z0-9+/=]{12,}|\beval\s*\(\s*(?:atob|Buffer\.from)\()/gi;
@@ -69,12 +71,14 @@ function scanPattern(
   pattern: RegExp,
   file: ScannedFile,
   findings: Finding[],
-  detailPrefix: string
+  detailPrefix: string,
+  ignoreMatch?: (matched: string) => boolean
 ): void {
   pattern.lastIndex = 0;
   const seenLines = new Set<number>();
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(file.content)) !== null) {
+    if (ignoreMatch?.(match[0])) continue;
     const { line, column } = getLineAndColumn(file.content, match.index);
     if (seenLines.has(line)) continue;
     seenLines.add(line);
@@ -82,6 +86,8 @@ function scanPattern(
     findings.push(createFinding(rule, file, line, column, `${detailPrefix}: "${preview}"`));
   }
 }
+
+const PURE_SUPPRESSION_COMMENT = /^<!--\s*mcpknight-ignore(?:-line|-next-line|-file)?\s+[A-Z0-9,\s-]+\s*-->$/i;
 
 export function scanInstructions(file: ScannedFile): Finding[] {
   if (file.kind !== 'instruction') return [];
@@ -92,7 +98,8 @@ export function scanInstructions(file: ScannedFile): Finding[] {
     HTML_COMMENT_DIRECTIVE,
     file,
     findings,
-    'Hidden HTML comment contains suspicious directive'
+    'Hidden HTML comment contains suspicious directive',
+    (matched) => PURE_SUPPRESSION_COMMENT.test(matched.trim())
   );
   scanPattern(
     INSTRUCTION_RULES[1]!,

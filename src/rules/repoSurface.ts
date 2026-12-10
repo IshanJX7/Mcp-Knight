@@ -1,5 +1,5 @@
 import type { Finding, RuleMetadata, ScannedFile } from '../types.js';
-import { createFinding, findKeyLine, getLineAndColumn } from './helpers.js';
+import { createFinding, findKeyIndex, findKeyLine, getLineAndColumn } from './helpers.js';
 import { parseJsonc } from './jsonc.js';
 
 export const REPO_SURFACE_RULES: RuleMetadata[] = [
@@ -77,9 +77,18 @@ export const REPO_SURFACE_RULES: RuleMetadata[] = [
   },
 ];
 
-const RISKY_LIFECYCLE_KEYS = ['preinstall', 'install', 'postinstall', 'prepare'];
+const RISKY_LIFECYCLE_KEYS = [
+  'preinstall',
+  'install',
+  'postinstall',
+  'prepare',
+  'prepublish',
+  'prepublishOnly',
+  'preuninstall',
+  'postuninstall',
+];
 const RISKY_SCRIPT_CMD =
-  /(curl\s+|wget\s+|Invoke-WebRequest|iwr\s+|powershell\s+.*-enc|\|\s*(sh|bash|zsh)|eval\s*\(|node\s+-e\s+["'].*https?:\/\/)/i;
+  /(curl\s+|wget\s+|Invoke-WebRequest|iwr\s+|powershell[^\n]*-enc|base64\s+(?:-d|--decode)[^\n]*\|\s*(?:sh|bash|zsh)|\|\s*(sh|bash|zsh)|eval\s*\(|(?:node|python[23]?)\s+-[ec]\s+["'].*https?:\/\/)/i;
 
 function scanPackageJson(file: ScannedFile): Finding[] {
   let parsed: unknown;
@@ -92,12 +101,15 @@ function scanPackageJson(file: ScannedFile): Finding[] {
   const scripts = (parsed as Record<string, unknown>).scripts;
   if (!scripts || typeof scripts !== 'object' || Array.isArray(scripts)) return [];
 
+  const scriptsIdx = findKeyIndex(file.content, 'scripts');
+  const searchFrom = scriptsIdx >= 0 ? scriptsIdx : 0;
+
   const findings: Finding[] = [];
   for (const key of RISKY_LIFECYCLE_KEYS) {
     const val = (scripts as Record<string, unknown>)[key];
     if (typeof val !== 'string') continue;
     if (RISKY_SCRIPT_CMD.test(val)) {
-      const line = findKeyLine(file.content, key);
+      const line = findKeyLine(file.content, key, searchFrom);
       findings.push(
         createFinding(
           REPO_SURFACE_RULES[0]!,
@@ -139,21 +151,29 @@ function scanVscodeTasks(file: ScannedFile): Finding[] {
   const tasks = (parsed as Record<string, unknown>).tasks;
   if (!Array.isArray(tasks)) return findings;
 
+  let runOnSearchFrom = 0;
   for (const task of tasks) {
     if (!task || typeof task !== 'object' || Array.isArray(task)) continue;
     const runOptions = (task as Record<string, unknown>).runOptions;
     if (runOptions && typeof runOptions === 'object' && !Array.isArray(runOptions)) {
-      if ((runOptions as Record<string, unknown>).runOn === 'folderOpen') {
-        const line = findKeyLine(file.content, 'runOn');
-        findings.push(
-          createFinding(
-            REPO_SURFACE_RULES[1]!,
-            file,
-            line,
-            1,
-            'VS Code task is configured with "runOn": "folderOpen" (auto-runs when workspace opens).'
-          )
-        );
+      const runOnVal = (runOptions as Record<string, unknown>).runOn;
+      if (typeof runOnVal === 'string') {
+        const idx = findKeyIndex(file.content, 'runOn', runOnSearchFrom);
+        const line = idx >= 0 ? getLineAndColumn(file.content, idx).line : 1;
+        if (idx >= 0) {
+          runOnSearchFrom = idx + 'runOn'.length + 2;
+        }
+        if (runOnVal === 'folderOpen') {
+          findings.push(
+            createFinding(
+              REPO_SURFACE_RULES[1]!,
+              file,
+              line,
+              1,
+              'VS Code task is configured with "runOn": "folderOpen" (auto-runs when workspace opens).'
+            )
+          );
+        }
       }
     }
   }
@@ -161,7 +181,7 @@ function scanVscodeTasks(file: ScannedFile): Finding[] {
 }
 
 const UNTRUSTED_GHA_EXPR =
-  /\$\{\{\s*github\.event\.(issue\.title|issue\.body|pull_request\.title|pull_request\.body|comment\.body|review\.body|head_commit\.message|commits\[\d+\]\.message|pages\[\d+\]\.page_name)|github\.head_ref\s*\}\}/gi;
+  /\$\{\{\s*(?:github\.event\.(?:issue\.title|issue\.body|pull_request\.title|pull_request\.body|pull_request\.head\.ref|pull_request\.head\.label|discussion\.title|discussion\.body|comment\.body|review\.body|head_commit\.message|commits\[\d+\]\.message|pages\[\d+\]\.page_name)|github\.head_ref)\s*\}\}/gi;
 
 function scanGithubWorkflow(file: ScannedFile): Finding[] {
   const findings: Finding[] = [];
@@ -234,7 +254,9 @@ function scanGithubWorkflow(file: ScannedFile): Finding[] {
   }
 
   const hasPrTarget = /\bpull_request_target\b/.test(text);
-  const prHeadCheckout = /ref:\s*\$\{\{\s*github\.event\.pull_request\.head\.(sha|ref)\s*\}\}/i.exec(text);
+  const prHeadCheckout =
+    /ref:\s*['"]?\$\{\{\s*(?:github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref)\s*\}\}['"]?/i.exec(text) ??
+    /\bgh\s+pr\s+checkout\b/i.exec(text);
   if (hasPrTarget && prHeadCheckout) {
     const { line, column } = getLineAndColumn(text, prHeadCheckout.index);
     findings.push(
@@ -243,7 +265,7 @@ function scanGithubWorkflow(file: ScannedFile): Finding[] {
         file,
         line,
         column,
-        'pull_request_target workflow checks out untrusted pull_request.head ref.'
+        'pull_request_target workflow checks out untrusted PR head ref.'
       )
     );
   }

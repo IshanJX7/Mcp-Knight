@@ -64,6 +64,8 @@ export interface ScanResult {
   summary: Record<Severity, number>;
 }
 
+export const VERSION = '0.2.0';
+
 export const SEVERITY_ORDER: Record<Severity, number> = {
   critical: 4,
   high: 3,

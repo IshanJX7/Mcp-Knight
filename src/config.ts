@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { parseJsonc } from './rules/jsonc.js';
 import type { Severity } from './types.js';
 
 export interface McpKnightConfig {
@@ -35,7 +36,7 @@ export function loadConfig(targetDir: string, explicitConfigPath?: string): McpK
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    parsed = parseJsonc(fs.readFileSync(configPath, 'utf8'));
   } catch {
     throw new Error(`Invalid JSON in config file: ${configPath}`);
   }
@@ -73,27 +74,28 @@ export function loadConfig(targetDir: string, explicitConfigPath?: string): McpK
   return { ignore, disabledRules, severityOverrides };
 }
 
+function directiveMatchesRule(line: string, pattern: RegExp, targetRule: string): boolean {
+  const match = pattern.exec(line);
+  if (!match?.[1]) return false;
+  const ids = match[1].toUpperCase().split(/[\s,]+/).filter(Boolean);
+  return ids.includes('ALL') || ids.includes(targetRule);
+}
+
 export function isLineSuppressed(content: string, lineNumber: number, ruleId: string): boolean {
   const lines = content.split(/\r?\n/);
-  const currentLine = lines[lineNumber - 1] ?? '';
-  const prevLine = lineNumber > 1 ? (lines[lineNumber - 2] ?? '') : '';
-
   const targetRule = ruleId.toUpperCase();
-  const sameLineMatch = /mcpknight-ignore(?:-line)?\s+([A-Z0-9,\s-]+)/i.exec(currentLine);
-  if (sameLineMatch?.[1]) {
-    const ids = sameLineMatch[1].toUpperCase().split(/[\s,]+/).filter(Boolean);
-    if (ids.includes('ALL') || ids.includes(targetRule)) {
+
+  for (const headerLine of lines.slice(0, 5)) {
+    if (directiveMatchesRule(headerLine, /mcpknight-ignore-file\s+([A-Z0-9,\s-]+)/i, targetRule)) {
       return true;
     }
   }
 
-  const prevLineMatch = /mcpknight-ignore-next-line\s+([A-Z0-9,\s-]+)/i.exec(prevLine);
-  if (prevLineMatch?.[1]) {
-    const ids = prevLineMatch[1].toUpperCase().split(/[\s,]+/).filter(Boolean);
-    if (ids.includes('ALL') || ids.includes(targetRule)) {
-      return true;
-    }
+  const currentLine = lines[lineNumber - 1] ?? '';
+  if (directiveMatchesRule(currentLine, /mcpknight-ignore(?:-line)?\s+([A-Z0-9,\s-]+)/i, targetRule)) {
+    return true;
   }
 
-  return false;
+  const prevLine = lineNumber > 1 ? (lines[lineNumber - 2] ?? '') : '';
+  return directiveMatchesRule(prevLine, /mcpknight-ignore-next-line\s+([A-Z0-9,\s-]+)/i, targetRule);
 }

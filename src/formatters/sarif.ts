@@ -1,5 +1,5 @@
 import { ALL_RULES } from '../rules/registry.js';
-import type { ScanResult, Severity } from '../types.js';
+import { VERSION, type ScanResult, type Severity } from '../types.js';
 
 function toSarifLevel(severity: Severity): 'error' | 'warning' | 'note' {
   switch (severity) {
@@ -13,7 +13,7 @@ function toSarifLevel(severity: Severity): 'error' | 'warning' | 'note' {
   }
 }
 
-export function formatSarif(result: ScanResult, version = '0.2.0'): string {
+export function formatSarif(result: ScanResult, version = VERSION): string {
   const sarif = {
     $schema: 'https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json',
     version: '2.1.0',
